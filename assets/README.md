@@ -11,10 +11,10 @@ The cover is an illustration, including the counter. It uses only the invented t
 Screenshots are unmodified Orca scenario captures from `src/panel.check.ts`, rendered with a stand-in host. They do not load the plugin, invoke a real worker, create worktrees, or read the current project's tasks. Hide or minimize Orca before capturing:
 
 ```sh
-orca plugin shot . --scenario catalogGrouped --theme light --width 1280 --height 800 --out assets/screenshots/grouped-light.png --json
-orca plugin shot . --scenario catalogGrouped --theme dark --width 1280 --height 800 --out assets/screenshots/grouped-dark.png --json
-orca plugin shot . --scenario catalogConfirmation --theme light --width 1280 --height 1000 --out assets/screenshots/confirmation-light.png --json
-orca plugin shot . --scenario catalogDispatch --theme dark --width 1280 --height 1000 --out assets/screenshots/dispatch-dark.png --json
+orca plugin shot . --scenario catalogGrouped --theme light --width 1280 --out assets/screenshots/grouped-light.png --json
+orca plugin shot . --scenario catalogGrouped --theme dark --width 1280 --out assets/screenshots/grouped-dark.png --json
+orca plugin shot . --scenario catalogConfirmation --theme light --width 1280 --out assets/screenshots/confirmation-light.png --json
+orca plugin shot . --scenario catalogDispatch --theme dark --width 1280 --out assets/screenshots/dispatch-dark.png --json
 ```
 
 On this Mac use `/Applications/Orca.app/Contents/Resources/bin/orca` when `orca` is not on PATH. The `catalog*` scenarios contain only invented tasks and the fake project id `demo`; they provide their own `tasks.get` response. Confirmation previews are static fixture data and never call `tasks.confirm`.
