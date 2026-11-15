@@ -58,7 +58,7 @@
         "title": "Start command",
         "type": "string",
         "default": "",
-        "description": "Empty creates a worktree. Templates support {id}, {num} and {agent}."
+        "description": "Empty creates a worktree. Commands support only {id}, {num}, {agent}; other braced placeholders are refused. Dispatch requires an empty command."
       },
       {
         "key": "dispatchPrompt",
@@ -96,6 +96,15 @@
     },
     {
       "kind": "workspace:write"
+    },
+    {
+      "kind": "workspace:create"
+    },
+    {
+      "kind": "agent:launch"
+    },
+    {
+      "kind": "terminal:send"
     }
   ]
 }

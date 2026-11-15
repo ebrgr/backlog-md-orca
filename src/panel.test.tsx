@@ -54,7 +54,7 @@ test('search filters id, title and labels locally, ignores case and clears', asy
 
 test('pressing a task asks the worker to open it in the snapshot workspace', async () => {
   const view = await draw()
-  await view.press({ type: 'ListItem', label: /TASK-002/ })
+  await view.press({ type: 'Button', text: 'Open task · TASK-002' })
   assert.deepEqual(view.host.callsOf('plugin.request').at(-1), { name: 'tasks.open', input: { workspaceId: 'demo', id: 'TASK-002' } })
   await clean(view)
 })
@@ -82,7 +82,7 @@ test('shows a failed open without losing the task list', async () => {
   const view = await mount(panel, { host: mockHost({ requests: {
     'tasks.get': ready, 'tasks.open': () => { throw hostError('action_failed', 'Task file is missing.') }
   } }) })
-  await view.press({ type: 'ListItem', label: /TASK-001/ })
+  await view.press({ type: 'Button', text: 'Open task · TASK-001' })
   assert.ok(view.find({ type: 'EmptyState', label: 'Could not open task' }))
   assert.equal(view.findAll({ type: 'ListItem' }).length, 2)
   await clean(view)
@@ -93,5 +93,44 @@ test('reports initial request failures', async () => {
     'tasks.get': () => { throw hostError('action_failed', 'Worker unavailable.') }
   } }) })
   assert.ok(view.find({ type: 'EmptyState', label: 'Could not read tasks' }))
+  await clean(view)
+})
+
+for (const action of ['Start in worktree', 'Dispatch worker']) {
+  test(`${action} previews first, cancels and creates only after confirmation`, async () => {
+    const host = mockHost({ requests: {
+      'tasks.get': ready,
+      'tasks.prepare': { token: 'reviewed', description: 'workspace.create\n{"name":"task-001","agent":"codex"}' },
+      'tasks.confirm': { created: true }
+    } })
+    const view = await mount(panel, { host })
+    await view.select({ label: 'Agent' }, 'codex')
+    await view.press({ type: 'Button', text: `${action} · TASK-001` })
+    assert.ok(view.find({ type: 'Heading', text: 'Confirm task action' }))
+    assert.ok(view.find({ type: 'Text', text: /workspace.create/ }))
+    assert.equal(host.callsOf('plugin.request').filter(call => (call as { name: string }).name === 'tasks.confirm').length, 0)
+    assert.equal(host.callsOf('workspace.create').length, 0)
+    assert.equal(host.callsOf('terminal.create').length, 0)
+    await view.press({ text: 'Cancel' })
+    assert.equal(view.find({ text: 'Confirm creation' }), null)
+    await view.press({ text: `${action} · TASK-001` })
+    await view.press({ text: 'Confirm creation' })
+    assert.deepEqual(host.callsOf('plugin.request').at(-1), { name: 'tasks.confirm', input: { token: 'reviewed' } })
+    await clean(view)
+  })
+}
+
+test('custom commands disable Dispatch and explain why', async () => {
+  const view = await draw({ ...ready, settings: { backlogPath: '', counterStatus: '', showDone: false, startCommand: 'make task ID={id}', dispatchPrompt: '', agents: 'codex,unknown,$(bad)' } })
+  assert.ok(view.find({ type: 'Text', text: /Dispatch needs an empty Start command/ }))
+  assert.equal(view.find({ type: 'Button', text: 'Dispatch worker · TASK-001' })?.disabled, true)
+  await clean(view)
+})
+
+test('snapshot updates remove pending confirmation', async () => {
+  const view = await mount(panel, { host: mockHost({ requests: { 'tasks.get': ready, 'tasks.prepare': { token: 'stale', description: 'workspace.create' } } }) })
+  await view.press({ text: 'Start in worktree · TASK-001' })
+  await view.post('tasks.changed', { ...ready, workspaceId: 'different' })
+  assert.equal(view.find({ text: 'Confirm creation' }), null)
   await clean(view)
 })

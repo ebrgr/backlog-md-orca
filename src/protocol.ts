@@ -31,8 +31,13 @@ export type TaskSnapshot = {
   showDone?: boolean
 }
 
+export type ActionInput = { workspaceId: string; id: string; agent: string; action: 'start' | 'dispatch' }
+export type ActionPreview = { token: string; description: string }
+
 declare module 'orca' {
   interface PluginRequests {
+    'tasks.prepare': { input: ActionInput; output: ActionPreview }
+    'tasks.confirm': { input: { token: string }; output: { created: true } }
     'tasks.get': { output: TaskSnapshot }
     'tasks.open': { input: { workspaceId: string; id: string }; output: { opened: true } }
   }

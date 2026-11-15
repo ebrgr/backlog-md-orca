@@ -3,6 +3,7 @@
 const fs = require('node:fs')
 const mode = fs.readFileSync('mode', 'utf8').trim()
 fs.writeFileSync('watch.pid', String(process.pid))
+fs.writeFileSync('watch.args.json', JSON.stringify(process.argv.slice(2)))
 process.on('SIGTERM', () => {
   fs.writeFileSync('watch.stopped', 'yes')
   process.exit(0)
@@ -13,6 +14,7 @@ if (mode === 'error') {
   process.exit(2)
 }
 const task = { id: 'TASK-007', title: 'Quotes " and braces } { and a newline\ninside', status: 'To Do', labels: [] }
+if (mode === 'actions') { task.title = 'Untrusted ; & | `cmd`\n{agent} {id} $(touch /tmp/never)'; task.labels = ['$(bad) {agent} ; \n']; }
 const response = { schemaVersion: mode === 'schema' ? 2 : 1, kind: 'task-list', tasks: [task] }
 if (mode === 'counter') response.tasks = [1, 2, 3].map(n => ({ ...task, id: `TASK-00${n}`, status: 'In Review' }))
 if (mode === 'statuses') response.statuses = ['Custom', 'Finished']

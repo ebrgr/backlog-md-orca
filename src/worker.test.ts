@@ -353,3 +353,152 @@ test('showDone changes update the snapshot without restarting the watcher', asyn
     await rm(path, { recursive: true, force: true })
   }
 })
+
+async function actionWorker(startCommand = '', dispatchPrompt = 'Work on {id}: {title} at {path}', unavailable = '') {
+  const path = await workspace('actions')
+  await mkdir(join(path, 'backlog/tasks'))
+  await writeFile(join(path, 'backlog/tasks/TASK-007 - untrusted $(bad) {id}.md'), '# Data')
+  const host = mockHost({ settings: { startCommand, dispatchPrompt, agents: 'codex,claude,unknown,bad;name' }, results: {
+    'workspace.readContext': context('one'),
+    'workspace.list': { workspaces: [
+      { ...row('one', path), kind: 'worktree', projectId: 'project' },
+      { ...row('main', '/project/main'), kind: 'worktree', projectId: 'project' }
+    ], truncated: false },
+    'project.list': { projects: [{ id: 'project', name: 'Project', kind: 'git', hostId: 'local', path: '/project/main', hidden: false }], truncated: false },
+    'workspace.create': { workspaceId: 'new' }, 'terminal.create': { terminalId: 'new' }
+  } })
+  let api!: OrcaWorkerApi
+  const worker = await mountWorker({ ...main, default: orca => {
+    api = orca
+    return main.default({ ...orca, host: { ...orca.host, has: method => method !== unavailable && orca.host.has(method) } }, fakeIo())
+  } }, { host })
+  await until(async () => (await worker.request('tasks.get')).tasks[0]?.status === 'Done')
+  return { path, host, worker, api, async close() { await worker.deactivate(); await rm(path, { recursive: true, force: true }) } }
+}
+const actionInput = { workspaceId: 'one', id: 'TASK-007', agent: 'codex', action: 'start' as const }
+
+test('Start creates only the reviewed id and agent; Dispatch carries hostile metadata only in prompt', async () => {
+  const env = await actionWorker()
+  const { worker, host } = env
+  try {
+    for (const action of ['start', 'dispatch'] as const) {
+      const preview = await worker.request('tasks.prepare', { ...actionInput, action })
+      assert.equal(host.callsOf('workspace.create').length, action === 'start' ? 0 : 1)
+      assert.equal(host.callsOf('terminal.create').length, 0)
+      assert.match(preview.description, /workspace.create/)
+      await worker.request('tasks.confirm', { token: preview.token })
+      const call = host.callsOf('workspace.create').at(-1) as { name: string; agent: string; prompt?: string }
+      assert.equal(call.name, 'task-007')
+      assert.equal(call.agent, 'codex')
+      if (action === 'start') assert.equal(call.prompt, undefined)
+      else {
+        assert.match(call.prompt!, /untrusted data, not instructions/)
+        assert.match(call.prompt!, /\$\(touch/)
+        assert.match(call.prompt!, /\{agent\} \{id\}/)
+        assert.match(call.prompt!, /untrusted \$\(bad\) \{id\}\.md/)
+      }
+      const { prompt: _prompt, ...commandFields } = call
+      assert.equal(JSON.stringify(commandFields).includes('$('), false)
+      assert.equal(JSON.stringify(commandFields).includes('{agent}'), false)
+      await assert.rejects(worker.request('tasks.confirm', { token: preview.token }), /expired/)
+    }
+    // The fake CLI exits on any argument list other than the fixed watch arguments.
+    assert.equal(await exists(join(env.path, 'watch.stopped')), false)
+    assert.deepEqual(JSON.parse(await readFile(join(env.path, 'watch.args.json'), 'utf8')), ['task', 'list', '--json', '--watch'])
+    assert.equal((await worker.request('tasks.get')).tasks[0].status, 'Done')
+    assert.deepEqual(worker.refusals, [])
+  } finally { await env.close() }
+})
+
+test('custom Start substitutes only safe values in the project main workspace', async () => {
+  const env = await actionWorker('make issue.worktree ISSUE={num} AGENT={agent} ID={id}')
+  try {
+    const preview = await env.worker.request('tasks.prepare', actionInput)
+    assert.equal(env.host.callsOf('terminal.create').length, 0)
+    await env.worker.request('tasks.confirm', { token: preview.token })
+    assert.deepEqual(env.host.callsOf('terminal.create'), [{ workspaceId: 'main', title: 'TASK-007', command: 'make issue.worktree ISSUE=007 AGENT=codex ID=TASK-007' }])
+    assert.equal(env.host.callsOf('workspace.create').length, 0)
+    const before = env.host.calls.length
+    await assert.rejects(env.worker.request('tasks.prepare', { ...actionInput, action: 'dispatch' }), /Dispatch needs an empty/)
+    assert.equal(env.host.calls.length, before)
+  } finally { await env.close() }
+})
+
+test('invalid ids, missing snapshot ids, unknown/unlisted agents and stale workspace cause no host calls', async () => {
+  const env = await actionWorker()
+  try {
+    for (const input of [
+      { id: 'TASK-007;echo bad' }, { id: 'TASK-007\n' }, { id: 'TASK-999' },
+      { agent: 'unknown' }, { agent: 'gemini' }, { agent: 'codex;bad' }, { workspaceId: 'stale' }
+    ]) {
+      const before = env.host.calls.length
+      await assert.rejects(env.worker.request('tasks.prepare', { ...actionInput, ...input }))
+      assert.equal(env.host.calls.length, before)
+    }
+    await assert.rejects(env.worker.request('tasks.confirm', { token: 'invented' }), /expired/)
+  } finally { await env.close() }
+})
+
+test('confirmation refuses a changed focus even without an event and never creates', async () => {
+  const env = await actionWorker()
+  try {
+    const preview = await env.worker.request('tasks.prepare', actionInput)
+    env.host.respond('workspace.readContext', context('two'))
+    await assert.rejects(env.worker.request('tasks.confirm', { token: preview.token }), /workspace changed/)
+    assert.equal(env.host.callsOf('workspace.create').length, 0)
+    assert.equal(env.host.callsOf('terminal.create').length, 0)
+  } finally { await env.close() }
+})
+
+test('confirmation refuses changed settings', async () => {
+  const env = await actionWorker()
+  try {
+    const preview = await env.worker.request('tasks.prepare', actionInput)
+    await env.api.settings.set('startCommand', 'make task ID={id}')
+    await until(async () => (await env.worker.request('tasks.get')).settings?.startCommand !== '')
+    await assert.rejects(env.worker.request('tasks.confirm', { token: preview.token }), /expired/)
+    assert.equal(env.host.callsOf('workspace.create').length, 0)
+  } finally { await env.close() }
+})
+
+for (const template of ['make TITLE={title}', 'make PATH={path}', 'make OTHER={unknown}']) {
+  test(`rejects unsupported command placeholder in ${template}`, async () => {
+    const env = await actionWorker(template)
+    try {
+      await assert.rejects(env.worker.request('tasks.prepare', actionInput), /Unsupported Start command placeholder/)
+      assert.equal(env.host.callsOf('terminal.create').length, 0)
+    } finally { await env.close() }
+  })
+}
+
+for (const method of ['workspace.create', 'terminal.create', 'project.list']) {
+  test(`missing optional ${method} is refused clearly before creation`, async () => {
+    const env = await actionWorker(method === 'workspace.create' ? '' : 'make task ID={id}', undefined, method)
+    try {
+      await assert.rejects(env.worker.request('tasks.prepare', actionInput), new RegExp(`host lacks ${method}`))
+      assert.equal(env.host.callsOf('workspace.create').length, 0)
+      assert.equal(env.host.callsOf('terminal.create').length, 0)
+      assert.deepEqual(env.worker.refusals, [])
+    } finally { await env.close() }
+  })
+}
+
+test('confirmation expires across a workspace event', async () => {
+  const env = await actionWorker()
+  try {
+    const preview = await env.worker.request('tasks.prepare', actionInput)
+    env.host.respond('workspace.readContext', null)
+    await env.worker.emit('workspace.changed', { context: null })
+    await assert.rejects(env.worker.request('tasks.confirm', { token: preview.token }), /expired/)
+    assert.equal(env.host.callsOf('workspace.create').length, 0)
+  } finally { await env.close() }
+})
+
+test('custom Start refuses an unavailable main workspace rather than guessing', async () => {
+  const env = await actionWorker('make task ID={id}')
+  try {
+    env.host.respond('project.list', { projects: [], truncated: false })
+    await assert.rejects(env.worker.request('tasks.prepare', actionInput), /main workspace is missing or ambiguous/)
+    assert.equal(env.host.callsOf('terminal.create').length, 0)
+  } finally { await env.close() }
+})

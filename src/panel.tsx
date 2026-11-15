@@ -1,12 +1,17 @@
 import {
   atom, Badge, Button, Collapsible, EmptyState, Heading, Input, List, ListItem,
-  Markdown, plugin, read, Row, set, Stack, Text, type PanelContext
+  Markdown, Select, plugin, read, Row, set, Stack, Text, type PanelContext
 } from 'orca'
-import type { BacklogTask, TaskSnapshot } from './protocol'
+import { agents, DISPATCH_UNAVAILABLE } from './actions'
+import type { ActionPreview, BacklogTask, TaskSnapshot } from './protocol'
 
 const snapshot = atom<TaskSnapshot | null>(null)
 const search = atom('search', '', { persist: 'plugin' })
 const openError = atom('')
+const chosenAgent = atom('')
+export const confirmation = atom<ActionPreview | null>(null)
+const busy = atom(false)
+const actionMessage = atom('')
 const titles: Record<TaskSnapshot['state'], string> = {
   loading: 'Loading Backlog.md…', ready: 'Backlog.md',
   'no-workspace': 'No workspace selected', 'no-backlog': 'No Backlog.md found',
@@ -20,6 +25,7 @@ export function setup(ctx: PanelContext): void {
     receivedUpdate = true
     set(snapshot, value)
     set(openError, '')
+    set(confirmation, null)
   }))
   // A watch update can arrive before the initial request resolves; keep the newer value.
   void plugin.request('tasks.get').then(value => {
@@ -35,6 +41,31 @@ async function openTask(workspaceId: string, id: string): Promise<void> {
   set(openError, '')
   try { await plugin.request('tasks.open', { workspaceId, id }) }
   catch (error) { set(openError, String(error)) }
+}
+
+async function prepareAction(workspaceId: string, id: string, agent: string, action: 'start' | 'dispatch') {
+  const source = read(snapshot)
+  set(busy, true)
+  set(openError, '')
+  set(actionMessage, '')
+  set(confirmation, null)
+  try {
+    const preview = await plugin.request('tasks.prepare', { workspaceId, id, agent, action })
+    if (read(snapshot) === source) set(confirmation, preview)
+  }
+  catch (error) { set(openError, String(error)) }
+  finally { set(busy, false) }
+}
+async function confirmAction() {
+  const preview = read(confirmation)
+  if (!preview || read(busy)) return
+  set(confirmation, null)
+  set(busy, true)
+  try {
+    await plugin.request('tasks.confirm', { token: preview.token })
+    set(actionMessage, 'Action created. The plugin did not change task status.')
+  } catch (error) { set(openError, String(error)) }
+  finally { set(busy, false) }
 }
 
 function matches(task: BacklogTask, query: string): boolean {
@@ -53,12 +84,26 @@ export default function Panel() {
       {state === 'cli-missing' ? <Markdown content="Install the Backlog.md CLI, or set **backlogPath** to the absolute path of an installed executable in the plugin settings." /> : null}
     </Stack>
   }
+  const availableAgents = agents(value.settings?.agents ?? 'claude,codex')
+  const agent = availableAgents.includes(read(chosenAgent)) ? read(chosenAgent) : availableAgents[0] ?? ''
+  const preview = read(confirmation)
   const statuses = value.showDone === true ? value.statuses : value.statuses.slice(0, -1)
   const tasks = value.tasks.filter(task => !task.archived && statuses.includes(task.status) && matches(task, query))
   return <Stack gap="md">
     <Heading>Backlog.md</Heading>
     <Input key="search" label="Search tasks" type="search" placeholder="Search id, title or label"
       value={read(search)} onChange={text => set(search, text)} />
+    <Select label="Agent" value={agent} options={availableAgents.map(value => ({ value, label: value }))}
+      disabled={read(busy)} onChange={value => { set(chosenAgent, value); set(confirmation, null) }} />
+    {!availableAgents.length ? <Text>No accepted agents in the Agents setting.</Text> : null}
+    {value.settings?.startCommand.trim() ? <Text muted>{DISPATCH_UNAVAILABLE}</Text> : null}
+    {preview ? <Stack gap="sm">
+      <Heading>Confirm task action</Heading>
+      <Text>{preview.description}</Text>
+      <Button disabled={read(busy)} onPress={confirmAction}>Confirm creation</Button>
+      <Button variant="ghost" onPress={() => set(confirmation, null)}>Cancel</Button>
+    </Stack> : null}
+    {read(actionMessage) ? <Text>{read(actionMessage)}</Text> : null}
     {query ? <Button variant="ghost" onPress={() => set(search, '')}>Clear search</Button> : null}
     {error ? <EmptyState title="Could not open task" description={error} /> : null}
     {!tasks.length ? <EmptyState title={query ? 'No matching tasks' : 'No tasks to show'}
@@ -68,12 +113,18 @@ export default function Panel() {
       return <Collapsible key={status} title={status} description={`${items.length} tasks`} defaultOpen>
         <List label={`${status} tasks`}>
           {items.map(task => <ListItem key={task.id} title={`${task.id} · ${task.title}`}
-            disabled={!value.workspaceId}
-            onPress={() => value.workspaceId ? openTask(value.workspaceId, task.id) : undefined}>
+            >
             <Row gap="xs" wrap>
               {task.labels.map(label => <Badge key={label}>{label}</Badge>)}
               {task.priority ? <Badge tone="accent">{task.priority}</Badge> : null}
               <Text muted size="xs">{`${task.acceptanceCriteriaCompleted ?? 0}/${task.acceptanceCriteriaCount ?? 0} criteria`}</Text>
+            </Row>
+            <Row gap="xs" wrap>
+              <Button disabled={!value.workspaceId} onPress={() => openTask(value.workspaceId!, task.id)}>{`Open task · ${task.id}`}</Button>
+              <Button disabled={!value.workspaceId || !agent || read(busy)}
+                onPress={() => prepareAction(value.workspaceId!, task.id, agent, 'start')}>{`Start in worktree · ${task.id}`}</Button>
+              <Button disabled={!value.workspaceId || !agent || read(busy) || Boolean(value.settings?.startCommand.trim())}
+                onPress={() => prepareAction(value.workspaceId!, task.id, agent, 'dispatch')}>{`Dispatch worker · ${task.id}`}</Button>
             </Row>
           </ListItem>)}
         </List>
