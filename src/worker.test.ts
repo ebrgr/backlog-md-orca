@@ -1,5 +1,5 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import { mkdtemp, mkdir, writeFile, readFile, rm, access } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm, access, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -146,6 +146,117 @@ test('uses backlogPath defensively when settings access is available', async () 
   const worker = await mountWorker({ ...main, default: orca => main.default(orca, io) }, { host })
   try {
     await until(async () => (await worker.request('tasks.get')).state === 'ready')
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    await worker.deactivate()
+    await rm(path, { recursive: true, force: true })
+  }
+})
+
+
+test('resolves CLI paths and fallback filenames only inside the workspace', async () => {
+  const path = await workspace()
+  const outside = await workspace()
+  const directory = join(path, 'backlog/tasks')
+  const file = join(directory, 'task-007 - A title with $ and quotes.md')
+  const task = { id: 'TASK-007', title: 'Untrusted $(task text)', status: 'To Do', labels: [] }
+  try {
+    await mkdir(directory)
+    await writeFile(file, '# Task')
+    assert.equal(await main.taskPath(path, task), 'backlog/tasks/task-007 - A title with $ and quotes.md')
+    assert.equal(await main.taskPath(path, { ...task, path: file }), 'backlog/tasks/task-007 - A title with $ and quotes.md')
+    assert.equal(await main.taskPath(path, { ...task, path: 'backlog/tasks/task-007 - A title with $ and quotes.md' }), 'backlog/tasks/task-007 - A title with $ and quotes.md')
+    await assert.rejects(main.taskPath(path, { ...task, id: '../TASK-007' }), /Invalid task id/)
+    await assert.rejects(main.taskPath(path, { ...task, path: outside + '/backlog/config.yml' }), /inside the workspace/)
+    await assert.rejects(main.taskPath(path, { ...task, path: '../task.md' }))
+    await assert.rejects(main.taskPath(path, { ...task, path: 'backlog/config.yml' }), /Markdown file/)
+    await writeFile(join(directory, 'task-007 - Duplicate.md'), '# Duplicate')
+    await assert.rejects(main.taskPath(path, task), /ambiguous/)
+    await rm(join(directory, 'task-007 - Duplicate.md'))
+    await rm(file)
+    await assert.rejects(main.taskPath(path, task), /missing/)
+    await writeFile(join(outside, 'task.md'), '# Outside')
+    await symlink(join(outside, 'task.md'), file)
+    await assert.rejects(main.taskPath(path, task), /inside the workspace/)
+    await assert.rejects(main.taskPath(path, { ...task, path: file }), /inside the workspace/)
+    await rm(directory, { recursive: true })
+    await symlink(outside, directory)
+    await assert.rejects(main.taskPath(path, task), /directory is outside/)
+  } finally {
+    await rm(path, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  }
+})
+
+test('opens the resolved task with editor.open and refuses stale workspace or unknown ids', async () => {
+  const path = await workspace()
+  const file = join(path, 'backlog/tasks/task-007 - Example.md')
+  await mkdir(join(path, 'backlog/tasks'))
+  await writeFile(file, '# Example')
+  const host = hostFor([path])
+  host.respond('editor.open', { opened: true })
+  const worker = await mountWorker({ ...main, default: orca => main.default(orca, fakeIo()) }, { host })
+  try {
+    await until(async () => (await worker.request('tasks.get')).state === 'ready')
+    assert.deepEqual(await worker.request('tasks.open', { workspaceId: 'one', id: 'TASK-007' }), { opened: true })
+    assert.deepEqual(host.callsOf('editor.open'), [{ workspaceId: 'one', path: 'backlog/tasks/task-007 - Example.md' }])
+    await assert.rejects(worker.request('tasks.open', { workspaceId: 'two', id: 'TASK-007' }), /focused workspace/)
+    await assert.rejects(worker.request('tasks.open', { workspaceId: 'one', id: 'TASK-008' }), /focused workspace/)
+    await assert.rejects(worker.request('tasks.open', { workspaceId: 'one', id: '$(touch anything)' }), /focused workspace/)
+    assert.equal(host.callsOf('editor.open').length, 1)
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    await worker.deactivate()
+    await rm(path, { recursive: true, force: true })
+  }
+})
+
+for (const setting of [true, false, 'true', null]) {
+  test(`showDone reads only a boolean true (${String(setting)})`, async () => {
+    const path = await workspace()
+    const host = mockHost({
+      capabilities: ['workspace:read', 'settings:own'],
+      settings: { showDone: setting },
+      results: {
+        'workspace.readContext': context('one'),
+        'workspace.list': { workspaces: [row('one', path)], truncated: false }
+      }
+    })
+    const worker = await mountWorker({ ...main, default: orca => main.default(orca, fakeIo()) }, { host })
+    try {
+      await until(async () => (await worker.request('tasks.get')).state === 'ready')
+      assert.equal((await worker.request('tasks.get')).showDone, setting === true)
+      assert.deepEqual(worker.refusals, [])
+    } finally {
+      await worker.deactivate()
+      await rm(path, { recursive: true, force: true })
+    }
+  })
+}
+
+test('showDone changes update the snapshot without restarting the watcher', async () => {
+  const path = await workspace()
+  let change: (value: boolean) => Promise<void> = async () => {}
+  const host = mockHost({
+    capabilities: ['workspace:read', 'settings:own'],
+    results: {
+      'workspace.readContext': context('one'),
+      'workspace.list': { workspaces: [row('one', path)], truncated: false }
+    }
+  })
+  const worker = await mountWorker({ ...main, default: async orca => {
+    change = value => orca.settings.set('showDone', value)
+    await main.default(orca, fakeIo())
+  } }, { host })
+  try {
+    await until(async () => (await worker.request('tasks.get')).state === 'ready')
+    const pid = await readFile(join(path, 'watch.pid'), 'utf8')
+    assert.equal((await worker.request('tasks.get')).showDone, false)
+    await change(true)
+    await until(async () => (await worker.request('tasks.get')).showDone === true)
+    await change(false)
+    await until(async () => (await worker.request('tasks.get')).showDone === false)
+    assert.equal(await readFile(join(path, 'watch.pid'), 'utf8'), pid)
     assert.deepEqual(worker.refusals, [])
   } finally {
     await worker.deactivate()

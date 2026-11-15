@@ -1,8 +1,8 @@
 import { execFile, type ChildProcess } from 'node:child_process'
 import { constants } from 'node:fs'
-import { access, readFile, stat } from 'node:fs/promises'
+import { access, readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { BacklogTask, TaskSnapshot } from './protocol'
 
@@ -139,6 +139,35 @@ function taskList(value: unknown): BacklogTask[] {
 
 let stopActive: (() => Promise<void>) | undefined
 
+// Resolve on press, not by task title: filenames are data and symlinks may leave the workspace.
+export async function taskPath(workspacePath: string, task: BacklogTask): Promise<string> {
+  if (!/^[A-Za-z]+-\d+(\.\d+)?$/.test(task.id)) throw new Error('Invalid task id.')
+  const root = await realpath(workspacePath)
+  const inside = (path: string) => {
+    const remainder = relative(root, path)
+    return remainder !== '' && remainder !== '..' && !remainder.startsWith(`..${sep}`) && !isAbsolute(remainder)
+  }
+  let candidate: string
+  if (typeof task.path === 'string' && task.path) candidate = resolve(root, task.path)
+  else {
+    const directory = await realpath(join(root, 'backlog/tasks'))
+    if (!inside(directory)) throw new Error('Task directory is outside the workspace.')
+    const id = task.id.toLowerCase()
+    const matches = (await readdir(directory)).filter(name => {
+      const lower = name.toLowerCase()
+      return lower.endsWith('.md') && (lower === `${id}.md` || lower.startsWith(`${id} - `))
+    })
+    if (matches.length !== 1) throw new Error('Task Markdown file is missing or ambiguous.')
+    candidate = join(directory, matches[0])
+  }
+  const path = await realpath(candidate)
+  if (!inside(path) || !path.toLowerCase().endsWith('.md') || !(await stat(path)).isFile()) {
+    throw new Error('Task file must be a Markdown file inside the workspace.')
+  }
+  // editor.open accepts a workspace-relative path, after canonical containment checks.
+  return relative(root, path)
+}
+
 export default async function activate(orca: OrcaWorkerApi, io: Discovery = discovery): Promise<void> {
   let snapshot: TaskSnapshot = { state: 'loading', workspaceId: null, tasks: [], statuses: [], message: 'Loading Backlog.md…' }
   let child: ChildProcess | undefined
@@ -146,8 +175,9 @@ export default async function activate(orca: OrcaWorkerApi, io: Discovery = disc
   let stopped = false
   let focused: string | null | undefined
   let queue = Promise.resolve()
+  let showDone = false
   const publish = (state: TaskSnapshot['state'], message: string, tasks: BacklogTask[] = [], statuses: string[] = []) => {
-    snapshot = { state, workspaceId: focused ?? null, tasks, statuses, message }
+    snapshot = { state, workspaceId: focused ?? null, tasks, statuses, message, showDone }
     orca.panels.post('tasks.changed', snapshot)
   }
   const stopWatch = async () => {
@@ -181,9 +211,11 @@ export default async function activate(orca: OrcaWorkerApi, io: Discovery = disc
       }
       if (stopped || token !== generation) return
       let setting: unknown
+      showDone = false
       // TASK-003 contributes settings and their capability; older hosts may refuse the read.
       if (orca.grantedCapabilities.includes('settings:own') && orca.host.has('settings.get')) {
         try { setting = await orca.settings.get('backlogPath') } catch { /* Use auto-detection. */ }
+        try { showDone = await orca.settings.get('showDone') === true } catch { /* Hide done by default. */ }
       }
       const binary = await resolveBacklog(setting, io)
       if (stopped || token !== generation) return
@@ -238,6 +270,26 @@ export default async function activate(orca: OrcaWorkerApi, io: Discovery = disc
     return queue
   }
   const handler = orca.panels.handle('tasks.get', () => snapshot)
+  const openHandler = orca.panels.handle('tasks.open', async ({ workspaceId, id }) => {
+    const token = generation
+    const task = snapshot.tasks.find(task => task.id === id && !task.archived)
+    if (snapshot.state !== 'ready' || workspaceId !== focused || !task) throw new Error('Task is no longer in the focused workspace.')
+    const { workspaces } = await orca.host.call('workspace.list')
+    const workspace = workspaces.find(item => item.id === workspaceId)
+    if (!workspace) throw new Error('Workspace path is unavailable.')
+    const path = await taskPath(workspace.path, task)
+    if (stopped || token !== generation) throw new Error('Focused workspace changed before opening the task.')
+    await orca.host.call('editor.open', { workspaceId, path })
+    return { opened: true as const }
+  })
+  const settingsListener = orca.grantedCapabilities.includes('settings:own') && orca.host.has('settings.get')
+    ? orca.settings.onDidChange(async () => {
+      try {
+        showDone = await orca.settings.get('showDone') === true
+        snapshot = { ...snapshot, showDone }
+        orca.panels.post('tasks.changed', snapshot)
+      } catch { /* Keep the last setting when the host cannot read it. */ }
+    }) : undefined
   const listener = orca.events.on('workspace.changed', ({ context }) => {
     // Terminal/name changes emit this event too: retain the watcher when focus is unchanged.
     if ((context?.workspaceId ?? null) === focused) return
@@ -248,6 +300,8 @@ export default async function activate(orca: OrcaWorkerApi, io: Discovery = disc
     generation++
     listener.dispose()
     handler.dispose()
+    openHandler.dispose()
+    settingsListener?.dispose()
     await stopWatch()
     await queue
   }

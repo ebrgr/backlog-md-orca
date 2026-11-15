@@ -1,14 +1,97 @@
-import { assert, mockHost, mount, test } from 'orca/testing'
+import { assert, hostError, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
+import { ready, states } from './panel-data'
 import type { TaskSnapshot } from './protocol'
 
-test('shows the worker snapshot and subsequent states', async () => {
-  const snapshot: TaskSnapshot = { state: 'ready', workspaceId: 'one', tasks: [], statuses: ['To Do'], message: '' }
-  const view = await mount(panel, { host: mockHost({ requests: { 'tasks.get': () => snapshot } }) })
-  assert.ok(view.find({ text: '0 tasks' }))
-  await view.post('tasks.changed', { ...snapshot, state: 'cli-missing', message: 'Backlog CLI not found.' })
-  assert.ok(view.find({ text: 'Backlog CLI not found.' }))
+async function draw(snapshot: TaskSnapshot = ready) {
+  return mount(panel, { host: mockHost({ requests: { 'tasks.get': snapshot, 'tasks.open': { opened: true } } }) })
+}
+
+async function clean(view: Awaited<ReturnType<typeof draw>>) {
   assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
   assert.deepEqual(view.refusals, [])
   await view.unmount()
+}
+
+test('groups follow snapshot order, hide the last status by default and show task metadata', async () => {
+  const view = await draw()
+  assert.deepEqual(view.findAll({ type: 'Collapsible' }).map(item => item.label), ['Queued', 'In Review'])
+  assert.deepEqual(view.findAll({ type: 'ListItem' }).map(item => item.label), ['TASK-001 · Build the list', 'TASK-002 · Polish keyboard navigation'])
+  assert.ok(view.find({ type: 'Badge', text: 'accessibility' }))
+  assert.ok(view.find({ type: 'Badge', text: 'high' }))
+  assert.ok(view.find({ type: 'Text', text: '2/4 criteria' }))
+  await view.toggle({ type: 'Collapsible', label: 'Queued' })
+  assert.equal(view.find({ type: 'ListItem', label: /TASK-001/ }), null)
+  await view.toggle({ type: 'Collapsible', label: 'Queued' })
+  assert.ok(view.find({ type: 'ListItem', label: /TASK-001/ }))
+  await clean(view)
+})
+
+test('showDone explicitly true reveals the configured last status and updates from events', async () => {
+  const view = await draw({ ...ready, showDone: true })
+  assert.deepEqual(view.findAll({ type: 'Collapsible' }).map(item => item.label), ready.statuses)
+  assert.ok(view.find({ type: 'ListItem', label: /TASK-003/ }))
+  await view.post('tasks.changed', { ...ready, showDone: false })
+  assert.equal(view.find({ type: 'ListItem', label: /TASK-003/ }), null)
+  await clean(view)
+})
+
+test('search filters id, title and labels locally, ignores case and clears', async () => {
+  const view = await draw()
+  const before = view.host.callsOf('plugin.request').length
+  for (const query of [' task-002 ', 'KEYBOARD', 'AccessiBility']) {
+    await view.type({ label: 'Search tasks' }, query, { replace: true })
+    assert.deepEqual(view.findAll({ type: 'ListItem' }).map(item => item.label), ['TASK-002 · Polish keyboard navigation'])
+  }
+  await view.type({ label: 'Search tasks' }, 'not a task', { replace: true })
+  assert.ok(view.find({ type: 'EmptyState', label: 'No matching tasks' }))
+  await view.press({ type: 'Button', text: 'Clear search' })
+  assert.equal(view.findAll({ type: 'ListItem' }).length, 2)
+  assert.equal(view.host.callsOf('plugin.request').length, before)
+  await clean(view)
+})
+
+test('pressing a task asks the worker to open it in the snapshot workspace', async () => {
+  const view = await draw()
+  await view.press({ type: 'ListItem', label: /TASK-002/ })
+  assert.deepEqual(view.host.callsOf('plugin.request').at(-1), { name: 'tasks.open', input: { workspaceId: 'demo', id: 'TASK-002' } })
+  await clean(view)
+})
+
+for (const [name, snapshot] of Object.entries(states)) {
+  test(`renders ${name} and preserves the snapshot message`, async () => {
+    const view = await draw(snapshot)
+    assert.ok(view.find({ type: 'EmptyState' }))
+    assert.match(view.find({ type: 'EmptyState' })!.text, new RegExp(snapshot.message.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    assert.equal(view.findAll({ type: 'ListItem' }).length, 0)
+    if (name === 'cliMissing') assert.ok(view.find({ type: 'Markdown' }))
+    await clean(view)
+  })
+}
+
+test('renders an empty task list and receives replacement tasks', async () => {
+  const view = await draw({ ...ready, tasks: [] })
+  assert.ok(view.find({ type: 'EmptyState', label: 'No tasks to show' }))
+  await view.post('tasks.changed', ready)
+  assert.equal(view.findAll({ type: 'ListItem' }).length, 2)
+  await clean(view)
+})
+
+test('shows a failed open without losing the task list', async () => {
+  const view = await mount(panel, { host: mockHost({ requests: {
+    'tasks.get': ready, 'tasks.open': () => { throw hostError('action_failed', 'Task file is missing.') }
+  } }) })
+  await view.press({ type: 'ListItem', label: /TASK-001/ })
+  assert.ok(view.find({ type: 'EmptyState', label: 'Could not open task' }))
+  assert.equal(view.findAll({ type: 'ListItem' }).length, 2)
+  await clean(view)
+})
+
+test('reports initial request failures', async () => {
+  const view = await mount(panel, { host: mockHost({ requests: {
+    'tasks.get': () => { throw hostError('action_failed', 'Worker unavailable.') }
+  } }) })
+  assert.ok(view.find({ type: 'EmptyState', label: 'Could not read tasks' }))
+  await clean(view)
 })
