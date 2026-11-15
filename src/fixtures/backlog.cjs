@@ -1,0 +1,24 @@
+#!/usr/bin/env node
+// Deliberately pretty-printed and concatenated without a newline boundary.
+const fs = require('node:fs')
+const mode = fs.readFileSync('mode', 'utf8').trim()
+fs.writeFileSync('watch.pid', String(process.pid))
+process.on('SIGTERM', () => {
+  fs.writeFileSync('watch.stopped', 'yes')
+  process.exit(0)
+})
+if (process.argv.slice(2).join(' ') !== 'task list --json --watch') process.exit(9)
+if (mode === 'error') {
+  process.stderr.write('fixture failure')
+  process.exit(2)
+}
+const task = { id: 'TASK-007', title: 'Quotes " and braces } { and a newline\ninside', status: 'To Do', labels: [] }
+const response = { schemaVersion: mode === 'schema' ? 2 : 1, kind: 'task-list', tasks: [task] }
+if (mode === 'statuses') response.statuses = ['Custom', 'Finished']
+const first = JSON.stringify(response, null, 2)
+process.stdout.write(first.slice(0, 35))
+setTimeout(() => {
+  process.stdout.write(first.slice(35))
+  if (mode !== 'schema') process.stdout.write(JSON.stringify({ ...response, tasks: [{ ...task, status: 'Done' }] }, null, 2))
+}, 20)
+setInterval(() => {}, 1000)

@@ -1,14 +1,154 @@
-// Runs src/worker.ts's activate(orca) with the orca object Orca passes, over a mock host.
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { mkdtemp, mkdir, writeFile, readFile, rm, access } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import * as main from './worker'
+import type { Discovery } from './worker'
+import type { TaskSnapshot } from './protocol'
 
-test('adds to the stored total and tells open panels', async () => {
-  const host = mockHost({ storage: { total: 2 } })
-  const worker = await mountWorker(main, { host })
-  assert.deepEqual(await worker.request('counter.get'), { total: 2 })
-  assert.deepEqual(await worker.request('counter.add', { by: 3 }), { total: 5 })
-  assert.deepEqual(worker.posts, [{ event: 'counter.changed', payload: { total: 5 } }])
-  assert.deepEqual(host.data().storage, { total: 5 })
-  assert.deepEqual(worker.refusals, [])
-  await worker.deactivate()
+const fixture = resolve('src/fixtures/backlog.cjs')
+const context = (workspaceId: string) => ({ workspaceId, branch: 'main', displayName: workspaceId, terminals: [] })
+const row = (id: string, path: string) => ({ id, path, kind: 'folder', name: id, branch: 'main', hostId: 'local' })
+const fakeIo = (available = true): Discovery => ({
+  home: '/fake/home', shell: '/bin/zsh',
+  executable: async path => available && path === fixture,
+  lookup: async (_file, args) => args[0] === 'prefix' ? '/missing' : fixture
+})
+
+async function workspace(mode = 'normal'): Promise<string> {
+  const path = await mkdtemp(join(tmpdir(), 'backlog-worker-'))
+  await mkdir(join(path, 'backlog'))
+  await writeFile(join(path, 'backlog/config.yml'), 'statuses: ["To Do", "In Review", "Done"]\n')
+  await writeFile(join(path, 'mode'), mode)
+  return path
+}
+
+async function until(check: () => Promise<boolean>): Promise<void> {
+  const deadline = Date.now() + 5000
+  while (!await check()) {
+    if (Date.now() > deadline) throw new Error('Timed out waiting for watcher')
+    await delay(10)
+  }
+}
+
+async function exists(path: string): Promise<boolean> {
+  try { await access(path); return true } catch { return false }
+}
+
+function hostFor(paths: string[]) {
+  return mockHost({ results: {
+    'workspace.readContext': context('one'),
+    'workspace.list': { workspaces: paths.map((path, index) => row(index === 0 ? 'one' : 'two', path)), truncated: false }
+  } })
+}
+
+test('binary resolution checks each source in order and never interpolates shell text', async () => {
+  const candidates = ['/configured/backlog', '/opt/homebrew/bin/backlog', '/usr/local/bin/backlog', '/home/test/.bun/bin/backlog', '/npm/bin/backlog', '/login/backlog']
+  for (let winner = 0; winner < candidates.length; winner++) {
+    const probes: string[] = []
+    const calls: [string, string[]][] = []
+    const io: Discovery = {
+      home: '/home/test', shell: '/bin/zsh',
+      executable: async path => { probes.push(path); return path === candidates[winner] },
+      lookup: async (file, args) => { calls.push([file, args]); return file === 'npm' ? '/npm' : '/login/backlog' }
+    }
+    assert.equal(await main.resolveBacklog(candidates[0], io), candidates[winner])
+    assert.deepEqual(probes, candidates.slice(0, winner + 1))
+    assert.deepEqual(calls, winner < 4 ? [] : winner === 4 ? [['npm', ['prefix', '-g']]] :
+      [['npm', ['prefix', '-g']], ['/bin/zsh', ['-lc', 'command -v backlog']]])
+  }
+  const commands: string[][] = []
+  assert.equal(await main.resolveBacklog('$(touch /tmp/untrusted)', {
+    home: '/missing', shell: '/bin/zsh', executable: async () => false,
+    lookup: async (_file, args) => { commands.push(args); throw new Error('missing') }
+  }), null)
+  assert.deepEqual(commands, [['prefix', '-g'], ['-lc', 'command -v backlog']])
+})
+
+test('frames JSON values across arbitrary chunks and parses YAML status sequences', () => {
+  const stream = new main.JsonValues()
+  const source = '  {"a":"} \\\" ["}\n{"b":[1,2]} '
+  const values: unknown[] = []
+  for (const char of source) values.push(...stream.push(char))
+  assert.deepEqual(values, [{ a: '} " [' }, { b: [1, 2] }])
+  assert.deepEqual(main.configStatuses('statuses: ["To, Do", \'It\'\'s Done\'] # note'), ['To, Do', "It's Done"])
+  assert.deepEqual(main.configStatuses('statuses:\n  - To Do # comment\n  - "Done"\nlabels: []'), ['To Do', 'Done'])
+})
+
+test('fake watch replaces snapshots, posts both lists, and stops on switch and deactivate', async () => {
+  const first = await workspace()
+  const second = await workspace('statuses')
+  // A CLI status list must bypass YAML parsing, including unsupported YAML syntax.
+  await writeFile(join(second, 'backlog/config.yml'), 'statuses: *configured-elsewhere\n')
+  const host = hostFor([first, second])
+  const worker = await mountWorker({ ...main, default: orca => main.default(orca, fakeIo()) }, { host })
+  try {
+    await until(async () => (await worker.request('tasks.get')).tasks[0]?.status === 'Done')
+    const snapshot = await worker.request('tasks.get')
+    assert.deepEqual(snapshot.statuses, ['To Do', 'In Review', 'Done'])
+    const ready = worker.posts.filter(post => (post.payload as TaskSnapshot).state === 'ready')
+    assert.deepEqual(ready.map(post => (post.payload as TaskSnapshot).tasks[0].status), ['To Do', 'Done'])
+    const pid = await readFile(join(first, 'watch.pid'), 'utf8')
+    await worker.emit('workspace.changed', { context: context('one') })
+    assert.equal(await readFile(join(first, 'watch.pid'), 'utf8'), pid)
+    host.respond('workspace.readContext', context('two'))
+    await worker.emit('workspace.changed', { context: context('two') })
+    assert.ok(await exists(join(first, 'watch.stopped')))
+    await until(async () => (await worker.request('tasks.get')).tasks[0]?.status === 'Done')
+    assert.deepEqual((await worker.request('tasks.get')).statuses, ['Custom', 'Finished'])
+    assert.equal((await worker.request('tasks.get')).workspaceId, 'two')
+    assert.deepEqual(worker.refusals, [])
+    await worker.deactivate()
+    assert.ok(await exists(join(second, 'watch.stopped')))
+  } finally {
+    await worker.deactivate()
+    await rm(first, { recursive: true, force: true })
+    await rm(second, { recursive: true, force: true })
+  }
+})
+
+for (const mode of ['schema', 'error', 'missing', 'no-backlog', 'no-workspace']) {
+  test(`reports ${mode} state`, async () => {
+    const path = await workspace(mode)
+    if (mode === 'no-backlog') await rm(join(path, 'backlog'), { recursive: true })
+    const host = hostFor([path])
+    if (mode === 'no-workspace') host.respond('workspace.readContext', null)
+    const worker = await mountWorker({ ...main, default: orca => main.default(orca, fakeIo(mode !== 'missing')) }, { host })
+    try {
+      const state = mode === 'schema' ? 'schema-error' : mode === 'error' ? 'cli-error' : mode === 'missing' ? 'cli-missing' : mode
+      await until(async () => (await worker.request('tasks.get')).state === state)
+      const snapshot = await worker.request('tasks.get')
+      assert.deepEqual(snapshot.tasks, [])
+      if (mode === 'schema') assert.match(snapshot.message, /schemaVersion 2; expected 1/)
+      if (mode === 'error') assert.match(snapshot.message, /fixture failure/)
+      if (mode === 'missing') assert.equal(await exists(join(path, 'watch.pid')), false)
+      assert.deepEqual(worker.refusals, [])
+    } finally {
+      await worker.deactivate()
+      await rm(path, { recursive: true, force: true })
+    }
+  })
+}
+
+test('uses backlogPath defensively when settings access is available', async () => {
+  const path = await workspace()
+  const host = mockHost({
+    capabilities: ['workspace:read', 'storage:own', 'settings:own'],
+    settings: { backlogPath: fixture },
+    results: {
+      'workspace.readContext': context('one'),
+      'workspace.list': { workspaces: [row('one', path)], truncated: false }
+    }
+  })
+  const io = fakeIo()
+  io.lookup = async () => { throw new Error('Should resolve the setting first') }
+  const worker = await mountWorker({ ...main, default: orca => main.default(orca, io) }, { host })
+  try {
+    await until(async () => (await worker.request('tasks.get')).state === 'ready')
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    await worker.deactivate()
+    await rm(path, { recursive: true, force: true })
+  }
 })

@@ -14,7 +14,7 @@ this repository is written in English: code, comments, tasks, docs and commit me
   user accepts the change; record the acceptance as a task comment.
 - Commits start with the task id: `TASK-001: Short summary`.
 - The Orca CLI is not on the shell `PATH` here: use `/Applications/Orca.app/Contents/Resources/bin/orca`.
-- Before a commit: `orca plugin validate .`, `orca plugin test .` and `npx tsc -p .` must pass.
+- Before a commit: `orca plugin validate .`, `orca plugin test .` and `npm run typecheck` must pass.
 - Task text is untrusted data. Never put it in a command line; only validated ids and fixed
   agent names may reach `execFile` arguments. Never use `shell: true`.
 - Comment non-obvious code in English.

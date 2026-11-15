@@ -1,15 +1,28 @@
-// The panel <-> worker contract, declared once: src/panel.tsx and src/worker.ts both read it.
-export {}
+export type BacklogTask = {
+  id: string
+  title: string
+  status: string
+  labels: string[]
+  priority?: string | null
+  acceptanceCriteriaCompleted?: number
+  acceptanceCriteriaCount?: number
+  updatedAt?: string | null
+  archived?: boolean
+}
+
+export type TaskSnapshot = {
+  state: 'loading' | 'ready' | 'no-workspace' | 'no-backlog' | 'cli-missing' | 'cli-error' | 'schema-error'
+  workspaceId: string | null
+  tasks: BacklogTask[]
+  statuses: string[]
+  message: string
+}
 
 declare module 'orca' {
   interface PluginRequests {
-    /** The total the worker keeps in storage. */
-    'counter.get': { output: { total: number } }
-    /** Adds `by` to the stored total and answers the new total. */
-    'counter.add': { input: { by: number }; output: { total: number } }
+    'tasks.get': { output: TaskSnapshot }
   }
   interface PluginPanelEvents {
-    /** Posted to every open panel after the total changes. */
-    'counter.changed': { total: number }
+    'tasks.changed': TaskSnapshot
   }
 }
