@@ -1,0 +1,35 @@
+{
+  "manifestVersion": 2,
+  "id": "backlog-md",
+  "name": "Backlog.md",
+  "version": "0.1.0",
+  "description": "Browse and start Backlog.md tasks from Orca: tasks grouped by status for the focused workspace, search, and a status-bar counter.",
+  "author": {
+    "name": "ebrgr",
+    "url": "https://github.com/ebrgr"
+  },
+  "repository": "https://github.com/ebrgr/backlog-md-orca",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "backlog-md",
+        "title": "Backlog.md",
+        "icon": "blocks",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "storage:own"
+    }
+  ]
+}
