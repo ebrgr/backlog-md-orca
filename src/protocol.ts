@@ -8,6 +8,7 @@ export type BacklogTask = {
   acceptanceCriteriaCount?: number
   updatedAt?: string | null
   archived?: boolean
+  path?: string
 }
 
 export type PluginSettings = {
@@ -26,11 +27,14 @@ export type TaskSnapshot = {
   statuses: string[]
   message: string
   settings?: PluginSettings
+  /** Mirrors settings.showDone for the panel. */
+  showDone?: boolean
 }
 
 declare module 'orca' {
   interface PluginRequests {
     'tasks.get': { output: TaskSnapshot }
+    'tasks.open': { input: { workspaceId: string; id: string }; output: { opened: true } }
   }
   interface PluginPanelEvents {
     'tasks.changed': TaskSnapshot

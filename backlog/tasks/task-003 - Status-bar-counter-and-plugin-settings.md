@@ -1,11 +1,11 @@
 ---
 id: TASK-003
 title: Status-bar counter and plugin settings
-status: In Review
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-11-15T16:20:00Z'
-updated_date: '2026-11-15T17:24:00Z'
+updated_date: '2026-11-15T17:27:00Z'
 labels:
   - status-bar
 milestone: m-0
@@ -39,6 +39,18 @@ Status-bar item with the count of tasks in counterStatus (default: second-to-las
 <!-- SECTION:NOTES:BEGIN -->
 Implemented all six settings and settings:own using the installed Orca manifest schema; dispatchPrompt is multiline with the exact design default. Worker reads all settings at startup/refresh, reloads on settings.onDidChange, and exposes the values in optional TaskSnapshot.settings for additive panel/action integration. Serialized statusBar.update calls count exact status matches on each replacement watch list, default to the second-to-last configured status, and hide for loading, missing Backlog.md, no workspace, missing CLI and error states. Counter text respects Orca length/control-character limits. Verified with 16 mountWorker/mockHost tests using the fake backlog script, including 3 In Review to 1 In Review, configured statuses, zero counts, live changes/restarts and explicit backlogPath. Deviation approved by coordinator: count has no click command; worker APIs have no panels.open and sidebar.right.toggle cannot target this panel. Tooltip directs users to the right sidebar; follow-up is to wire a click when Orca adds a targeted panel-open API. No subprocess workaround or added action capability. Settings UI contribution was schema-validated and defaults exercised through the mock host; no plugin approval or enabled-runtime UI interaction was performed. Panel files untouched; no commits, pushes, tags or approvals.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-11-15T17:27:00Z
+
+---
+
+Accepted by the user on 2026-11-15 after review of the integrated TASK-002 + TASK-003 merge (35 tests, validate, typecheck, check and inspect passing). Requested access accepted: storage:own, workspace:read, workspace:write, settings:own.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 
