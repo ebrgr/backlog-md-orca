@@ -106,5 +106,36 @@
     {
       "kind": "terminal:send"
     }
+  ],
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Original task-list illustration for Backlog.md for Orca, showing three fictional tasks and an illustrated review counter."
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshots/grouped-light.png",
+      "alt": "Backlog.md panel in light theme with six fictional tasks grouped by status.",
+      "caption": "Browse tasks by status in light theme",
+      "theme": "light"
+    },
+    {
+      "path": "assets/screenshots/grouped-dark.png",
+      "alt": "Backlog.md panel in dark theme with six fictional tasks grouped by status.",
+      "caption": "Browse tasks by status in dark theme",
+      "theme": "dark"
+    },
+    {
+      "path": "assets/screenshots/confirmation-light.png",
+      "alt": "Light theme confirmation preview of workspace.create for fictional TASK-12 with agent claude.",
+      "caption": "Review the exact worktree operation before creation",
+      "theme": "light"
+    },
+    {
+      "path": "assets/screenshots/dispatch-dark.png",
+      "alt": "Dark theme confirmation preview including an agent prompt for fictional TASK-12.",
+      "caption": "Confirm a worktree with a dispatch prompt",
+      "theme": "dark"
+    }
   ]
 }
