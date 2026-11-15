@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import * as main from './worker'
 import type { Discovery } from './worker'
 import type { TaskSnapshot } from './protocol'
+import type { OrcaWorkerApi } from 'orca/worker'
 
 const fixture = resolve('src/fixtures/backlog.cjs')
 const context = (workspaceId: string) => ({ workspaceId, branch: 'main', displayName: workspaceId, terminals: [] })
@@ -120,6 +121,8 @@ for (const mode of ['schema', 'error', 'missing', 'no-backlog', 'no-workspace'])
       await until(async () => (await worker.request('tasks.get')).state === state)
       const snapshot = await worker.request('tasks.get')
       assert.deepEqual(snapshot.tasks, [])
+      await until(async () => host.callsOf('statusBar.update').length > 0)
+      assert.equal((host.callsOf('statusBar.update').at(-1) as { visible: boolean }).visible, false)
       if (mode === 'schema') assert.match(snapshot.message, /schemaVersion 2; expected 1/)
       if (mode === 'error') assert.match(snapshot.message, /fixture failure/)
       if (mode === 'missing') assert.equal(await exists(join(path, 'watch.pid')), false)
@@ -150,5 +153,89 @@ test('uses backlogPath defensively when settings access is available', async () 
   } finally {
     await worker.deactivate()
     await rm(path, { recursive: true, force: true })
+  }
+})
+
+for (const [status, expected] of [['To Do', ['1 To Do', '0 To Do']], ['Done', ['0 Done', '1 Done']], ['', ['0 In Review', '0 In Review']], ['Unknown', ['0 Unknown', '0 Unknown']]] as const) {
+  test(`counter counts ${status || 'the second-to-last status'} on every watch list`, async () => {
+    const path = await workspace()
+    const host = hostFor([path])
+    let api!: OrcaWorkerApi
+    const worker = await mountWorker({ ...main, default: async orca => {
+      api = orca
+      await orca.settings.set('counterStatus', status)
+      await main.default(orca, fakeIo())
+    } }, { host })
+    try {
+      await until(async () => host.callsOf('statusBar.update').filter(call => (call as { visible: boolean }).visible).length >= 2)
+      const visible = host.callsOf('statusBar.update').filter(call => (call as { visible: boolean }).visible)
+      assert.deepEqual(visible.map(call => (call as { text: string }).text), expected)
+      await api.settings.set('counterStatus', 'Done')
+      await until(async () => (host.callsOf('statusBar.update').at(-1) as { text: string; visible: boolean }).text === '1 Done' &&
+        (host.callsOf('statusBar.update').at(-1) as { visible: boolean }).visible)
+      assert.equal((await worker.request('tasks.get')).settings?.counterStatus, 'Done')
+      assert.deepEqual(worker.refusals, [])
+    } finally {
+      await worker.deactivate()
+      await rm(path, { recursive: true, force: true })
+    }
+  })
+}
+
+test('reads all design settings, uses manifest defaults and reloads after changes', async () => {
+  const path = await workspace()
+  const host = hostFor([path])
+  let api!: OrcaWorkerApi
+  const io = fakeIo()
+  io.lookup = async () => { throw new Error('backlogPath must resolve before discovery') }
+  const worker = await mountWorker({ ...main, default: async orca => {
+    api = orca
+    await main.default(orca, fakeIo())
+  } }, { host })
+  try {
+    await until(async () => (await worker.request('tasks.get')).state === 'ready')
+    assert.deepEqual((await worker.request('tasks.get')).settings, main.DEFAULT_SETTINGS)
+    const configured = {
+      backlogPath: fixture, counterStatus: 'Done', showDone: true,
+      startCommand: 'untrusted $(never-run)', dispatchPrompt: 'Custom prompt\n{id}', agents: 'codex'
+    }
+    for (const [key, value] of Object.entries(configured)) await api.settings.set(key, value)
+    await until(async () => (await worker.request('tasks.get')).state === 'ready' &&
+      (await worker.request('tasks.get')).settings?.agents === 'codex')
+    assert.deepEqual((await worker.request('tasks.get')).settings, configured)
+    assert.ok(host.callsOf('settings.get').length >= 2)
+    assert.deepEqual(worker.refusals, [])
+    // A restart must read persisted settings, including the explicit binary path.
+    await worker.deactivate()
+    const restarted = await mountWorker({ ...main, default: orca => main.default(orca, io) }, { host })
+    try {
+      await until(async () => (await restarted.request('tasks.get')).state === 'ready')
+      assert.deepEqual((await restarted.request('tasks.get')).settings, configured)
+    } finally { await restarted.deactivate() }
+  } finally {
+    await worker.deactivate()
+    await rm(path, { recursive: true, force: true })
+  }
+})
+
+test('default counter uses configured status order and hides when switching away from Backlog.md', async () => {
+  const path = await workspace('counter')
+  const other = await workspace()
+  await rm(join(other, 'backlog'), { recursive: true })
+  const host = hostFor([path, other])
+  const worker = await mountWorker({ ...main, default: orca => main.default(orca, fakeIo()) }, { host })
+  try {
+    await until(async () => host.callsOf('statusBar.update').filter(call => (call as { visible: boolean }).visible).length === 2)
+    const visible = host.callsOf('statusBar.update').filter(call => (call as { visible: boolean }).visible)
+    assert.deepEqual(visible.map(call => (call as { text: string }).text), ['3 In Review', '1 In Review'])
+    host.respond('workspace.readContext', context('two'))
+    await worker.emit('workspace.changed', { context: context('two') })
+    await until(async () => (host.callsOf('statusBar.update').at(-1) as { visible: boolean }).visible === false)
+    assert.equal((await worker.request('tasks.get')).state, 'no-backlog')
+    assert.deepEqual(worker.refusals, [])
+  } finally {
+    await worker.deactivate()
+    await rm(path, { recursive: true, force: true })
+    await rm(other, { recursive: true, force: true })
   }
 })

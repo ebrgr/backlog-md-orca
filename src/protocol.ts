@@ -10,12 +10,22 @@ export type BacklogTask = {
   archived?: boolean
 }
 
+export type PluginSettings = {
+  backlogPath: string
+  counterStatus: string
+  showDone: boolean
+  startCommand: string
+  dispatchPrompt: string
+  agents: string
+}
+
 export type TaskSnapshot = {
   state: 'loading' | 'ready' | 'no-workspace' | 'no-backlog' | 'cli-missing' | 'cli-error' | 'schema-error'
   workspaceId: string | null
   tasks: BacklogTask[]
   statuses: string[]
   message: string
+  settings?: PluginSettings
 }
 
 declare module 'orca' {

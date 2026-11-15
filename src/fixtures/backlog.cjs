@@ -14,11 +14,12 @@ if (mode === 'error') {
 }
 const task = { id: 'TASK-007', title: 'Quotes " and braces } { and a newline\ninside', status: 'To Do', labels: [] }
 const response = { schemaVersion: mode === 'schema' ? 2 : 1, kind: 'task-list', tasks: [task] }
+if (mode === 'counter') response.tasks = [1, 2, 3].map(n => ({ ...task, id: `TASK-00${n}`, status: 'In Review' }))
 if (mode === 'statuses') response.statuses = ['Custom', 'Finished']
 const first = JSON.stringify(response, null, 2)
 process.stdout.write(first.slice(0, 35))
 setTimeout(() => {
   process.stdout.write(first.slice(35))
-  if (mode !== 'schema') process.stdout.write(JSON.stringify({ ...response, tasks: [{ ...task, status: 'Done' }] }, null, 2))
+  if (mode !== 'schema') process.stdout.write(JSON.stringify({ ...response, tasks: mode === 'counter' ? response.tasks.slice(0, 1) : [{ ...task, status: 'Done' }] }, null, 2))
 }, 20)
 setInterval(() => {}, 1000)
