@@ -16,7 +16,7 @@ async function clean(view: Awaited<ReturnType<typeof draw>>) {
 
 test('groups follow snapshot order, hide the last status by default and show task metadata', async () => {
   const view = await draw()
-  assert.deepEqual(view.findAll({ type: 'Collapsible' }).map(item => item.label), ['Queued', 'In Review'])
+  assert.deepEqual(view.findAll({ type: 'Collapsible' }).filter(item => item.label !== 'Filters').map(item => item.label), ['Queued', 'In Review'])
   assert.deepEqual(view.findAll({ type: 'ListItem' }).map(item => item.label), ['TASK-001 · Build the list', 'TASK-002 · Polish keyboard navigation'])
   assert.ok(view.find({ type: 'Badge', text: 'accessibility' }))
   assert.ok(view.find({ type: 'Badge', text: 'high' }))
@@ -30,7 +30,7 @@ test('groups follow snapshot order, hide the last status by default and show tas
 
 test('showDone explicitly true reveals the configured last status and updates from events', async () => {
   const view = await draw({ ...ready, showDone: true })
-  assert.deepEqual(view.findAll({ type: 'Collapsible' }).map(item => item.label), ready.statuses)
+  assert.deepEqual(view.findAll({ type: 'Collapsible' }).filter(item => item.label !== 'Filters').map(item => item.label), ready.statuses)
   assert.ok(view.find({ type: 'ListItem', label: /TASK-003/ }))
   await view.post('tasks.changed', { ...ready, showDone: false })
   assert.equal(view.find({ type: 'ListItem', label: /TASK-003/ }), null)

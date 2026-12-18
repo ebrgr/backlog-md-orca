@@ -3,6 +3,8 @@ import {
   Markdown, Select, plugin, read, Row, set, Stack, Text, type PanelContext
 } from 'orca'
 import { agents, DISPATCH_UNAVAILABLE } from './actions'
+import { currentFilters, FiltersPanel } from './filters-panel'
+import { activeFilters, matchesFilters, visibleStatuses } from './filters'
 import type { ActionPreview, BacklogTask, TaskSnapshot } from './protocol'
 
 const snapshot = atom<TaskSnapshot | null>(null)
@@ -87,8 +89,10 @@ export default function Panel() {
   const availableAgents = agents(value.settings?.agents ?? 'claude,codex')
   const agent = availableAgents.includes(read(chosenAgent)) ? read(chosenAgent) : availableAgents[0] ?? ''
   const preview = read(confirmation)
-  const statuses = value.showDone === true ? value.statuses : value.statuses.slice(0, -1)
-  const tasks = value.tasks.filter(task => !task.archived && statuses.includes(task.status) && matches(task, query))
+  const statuses = visibleStatuses(value)
+  const current = currentFilters(value, statuses)
+  const narrowed = Boolean(query) || activeFilters(current.filters) > 0
+  const tasks = value.tasks.filter(task => !task.archived && statuses.includes(task.status) && matches(task, query) && matchesFilters(task, current.filters))
   return <Stack gap="md">
     <Heading>Backlog.md</Heading>
     <Input key="search" label="Search tasks" type="search" placeholder="Search id, title or label"
@@ -104,10 +108,11 @@ export default function Panel() {
       <Button variant="ghost" onPress={() => set(confirmation, null)}>Cancel</Button>
     </Stack> : null}
     {read(actionMessage) ? <Text>{read(actionMessage)}</Text> : null}
+    <FiltersPanel snapshot={value} current={current} />
     {query ? <Button variant="ghost" onPress={() => set(search, '')}>Clear search</Button> : null}
     {error ? <EmptyState title="Could not open task" description={error} /> : null}
-    {!tasks.length ? <EmptyState title={query ? 'No matching tasks' : 'No tasks to show'}
-      description={query ? 'Try another id, title or label.' : value.showDone === true ? 'This workspace has no active tasks.' : 'Tasks in the last status are hidden unless Show done is enabled.'} /> : null}
+    {!tasks.length ? <EmptyState title={narrowed ? 'No matching tasks' : 'No tasks to show'}
+      description={narrowed ? 'Try another search or clear the filters.' : value.showDone === true ? 'This workspace has no active tasks.' : 'Tasks in the last status are hidden unless Show done is enabled.'} /> : null}
     {statuses.map(status => {
       const items = tasks.filter(task => task.status === status)
       return <Collapsible key={status} title={status} description={`${items.length} tasks`} defaultOpen>
