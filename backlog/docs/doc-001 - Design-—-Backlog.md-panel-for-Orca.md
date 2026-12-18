@@ -3,7 +3,7 @@ id: doc-001
 title: Design — Backlog.md panel for Orca
 type: specification
 created_date: '2026-11-15T16:20:00Z'
-updated_date: '2026-11-15T16:20:00Z'
+updated_date: '2026-12-18T16:19:02Z'
 tags:
   - design
 ---
@@ -52,7 +52,7 @@ Through the CLI, not the Markdown files, so the plugin follows Backlog.md's own 
 
 **PATH.** Orca opened from the Finder runs with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`; Homebrew installs `backlog` in `/opt/homebrew/bin`. Resolve the binary in this order: the `backlogPath` setting, then `/opt/homebrew/bin`, `/usr/local/bin`, `~/.bun/bin`, npm's global prefix, and last `$SHELL -lc 'command -v backlog'`. Without it, the panel shows how to install it.
 
-**Per workspace.** One `--watch` process for the focused workspace. On `workspace.changed`, stop it and start one in the new path. A folder without Backlog.md shows an empty state.
+**Per workspace.** One `--watch` process for the focused workspace. On `workspace.changed`, stop it and start one in the new path. A folder without Backlog.md shows an empty state. Alongside it, a file watcher on `backlog/` and `backlog/milestones/` rereads `config.yml` (statuses, priorities, types) and milestone titles for the filters; it stops with the CLI watcher, on a CLI failure, and on a workspace change.
 
 ## Architecture
 
@@ -63,6 +63,7 @@ panel (components; no files, no network)
 worker (Node, trusted-worker)
    ├─ workspace.readContext / workspace.list → focused workspace path
    ├─ execFile(backlog, ["task", "list", "--json", "--watch"], { cwd })
+   ├─ fs.watch(backlog/, backlog/milestones/) → config lists, milestone titles
    ├─ cached list + configured statuses → panels.post to open panels
    ├─ statusBar.update("count", "3 In Review")
    └─ editor.open / workspace.create / terminal.create
